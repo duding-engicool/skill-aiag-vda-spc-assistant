@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-新版 SPC 计算引擎（AIAG-VDA 第三版 / ISO 22514）
+新版 SPC 计算引擎（AIAG-VDA SPC 手册 2026 第 1 版 / ISO 22514）
 self-contained: numpy + scipy，不依赖浏览器/Excel。
 
 覆盖：
@@ -160,13 +160,34 @@ def nelson_rules(x, center, sigma, ucl, lcl):
 
 
 def anderson_test(flat):
-    """Anderson-Darling 正态性检验。返回 (stat, rejected_at_5pct, conclusion)。"""
+    """Anderson-Darling 正态性检验。返回 (stat, rejected_at_5pct, conclusion)。
+
+    兼容性：scipy >= 1.17 起 `critical_values` 需显式指定 `method`，
+    且公告自 1.19 起该属性将被移除。优先用 method='interpolate' 取 p 值，
+    老版本 scipy 不支持该参数时回退到 critical_values[2]（5% 水平）。
+    """
     flat = np.asarray(flat, dtype=float)
-    res = stats.anderson(flat, dist='norm')
-    stat = float(res.statistic)
-    # critical values 对应 [15%,10%,5%,2.5%,1%]
-    cv5 = float(res.critical_values[2])
-    rejected = stat > cv5
+    stat = None
+    rejected = None
+
+    try:
+        res = stats.anderson(flat, dist='norm', method='interpolate')
+        stat = float(res.statistic)
+        pval = getattr(res, 'pvalue', None)
+        if pval is not None:
+            rejected = float(pval) < 0.05
+    except TypeError:
+        # 老版本 scipy 无 method 参数
+        res = stats.anderson(flat, dist='norm')
+        stat = float(res.statistic)
+        rejected = stat > float(res.critical_values[2])   # [15%,10%,5%,2.5%,1%]
+
+    if rejected is None:
+        # method='interpolate' 未给 pvalue 时退回 critical_values
+        res = stats.anderson(flat, dist='norm')
+        stat = float(res.statistic)
+        rejected = stat > float(res.critical_values[2])
+
     return stat, rejected, "非正态" if rejected else "正态"
 
 
@@ -355,7 +376,7 @@ def main():
     ap.add_argument("--lsl", type=float, default=None)
     ap.add_argument("--target", type=float, default=None)
     ap.add_argument("--mode", choices=["process", "machine"], default="process")
-    ap.add_argument("--chart", choices=["auto", "Xbar-R", "I-MR", "p", "np", "c", "u"], default="auto")
+    ap.add_argument("--chart", choices=["auto", "Xbar-R", "p", "np", "c", "u"], default="auto")
     ap.add_argument("--form-c", action="store_true")
     ap.add_argument("--format", choices=["json", "text"], default="json")
     args = ap.parse_args()
@@ -365,9 +386,22 @@ def main():
 
     # 自动判定计量/计数
     matrix = parse_matrix(rows)
+    if not matrix:
+        print("错误：数据文件为空或无法解析出数值行。", file=sys.stderr)
+        sys.exit(1)
     ncol = max(len(r) for r in matrix)
-    nrow = len(matrix)
+
     is_attribute = (ncol <= 2) and (args.chart in ("auto", "p", "np", "c", "u"))
+
+    # 计量值路径要求子组大小 n>=2（Xbar-R 需极差，n=1 无定义）
+    if (not is_attribute) and ncol < 2:
+        print(
+            "错误：Xbar-R 分析要求子组大小 n>=2（极差在 n=1 时无定义）。\n"
+            "本引擎当前只实现 Xbar-R（n>=2）与计数值 p/np/c/u 图，未实现 I-MR 单值图。\n"
+            "若这是计数值数据（缺陷数），请显式指定 --chart c 或 --chart u。",
+            file=sys.stderr)
+        sys.exit(1)
+
     # 计数值：单列缺陷数 或 两列 n,x
     if is_attribute and ncol <= 2:
         if ncol == 1:

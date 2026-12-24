@@ -17,7 +17,7 @@ SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(SKILL_ROOT, "scripts"))
 import spc_v2_engine as eng  # noqa: E402
 
-PY = r"C:\Users\admin\.workbuddy\binaries\python\envs\default\Scripts\python.exe"
+PY = sys.executable
 ENGINE = os.path.join(SKILL_ROOT, "scripts", "spc_v2_engine.py")
 
 PASS = 0
@@ -195,6 +195,37 @@ def test_e2e_internal():
         check("e2e p 图类型", res4.get("chart_type") == "p")
 
 
+def test_unsupported_inputs():
+    """未实现能力必须明确拒绝，不得静默出错或给出错误结果。"""
+    print("[8] 未支持输入的拒绝行为")
+
+    # 8.1 单列计量数据（n=1）：Xbar-R 无定义，须报错退出而非崩溃
+    p = os.path.join(tempfile.gettempdir(), "spc_e2e_n1.csv")
+    _write_csv([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], p)
+    out = subprocess.run([PY, ENGINE, "--data-file", p, "--chart", "Xbar-R",
+                          "--format", "json"],
+                         capture_output=True, text=True, encoding="utf-8")
+    check("n=1 计量被拒绝（退出码 1）", out.returncode == 1,
+          f"退出码={out.returncode}")
+    check("n=1 给出可读报错（非 Traceback）",
+          "Traceback" not in out.stderr and "n>=2" in out.stderr,
+          out.stderr.strip().splitlines()[0][:60] if out.stderr.strip() else "")
+
+    # 8.2 空数据文件：须报错退出
+    p_empty = os.path.join(tempfile.gettempdir(), "spc_e2e_empty.csv")
+    with open(p_empty, "w", encoding="utf-8") as f:
+        f.write("")
+    out2 = subprocess.run([PY, ENGINE, "--data-file", p_empty, "--format", "json"],
+                          capture_output=True, text=True, encoding="utf-8")
+    check("空数据文件被拒绝（退出码 1）", out2.returncode == 1,
+          f"退出码={out2.returncode}")
+
+    # 8.3 --chart I-MR 不应存在于参数表（未实现能力不暴露入口）
+    out3 = subprocess.run([PY, ENGINE, "--data-file", p, "--chart", "I-MR"],
+                          capture_output=True, text=True, encoding="utf-8")
+    check("I-MR 入口已移除", out3.returncode != 0 and "invalid choice" in out3.stderr)
+
+
 if __name__ == "__main__":
     test_capability_formula()
     test_w_distribution_limit()
@@ -203,5 +234,6 @@ if __name__ == "__main__":
     test_stable_hard_rule()
     test_attribute()
     test_e2e_internal()
+    test_unsupported_inputs()
     print(f"\n=== 结果：{PASS} PASS / {FAIL} FAIL ===")
     sys.exit(1 if FAIL > 0 else 0)
